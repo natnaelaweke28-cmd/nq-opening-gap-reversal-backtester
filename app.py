@@ -52,8 +52,8 @@ else:
     start_date = end_date = date_range
 
 instrument = st.sidebar.selectbox("Instrument", ("NQ", "MNQ"))
-session_open = st.sidebar.time_input("Session open (New York)", value=time(9, 30))
-session_close = st.sidebar.time_input("Session close (New York)", value=time(16, 0))
+session_open = st.sidebar.time_input("Session open (New York)", value=time(18, 0))
+session_close = st.sidebar.time_input("Session close (New York)", value=time(17, 0))
 swing_width = st.sidebar.slider("Pivot sensitivity (left/right bars)", 1, 10, 2)
 stop_buffer = st.sidebar.number_input("Stop buffer (ticks)", min_value=0, value=0, step=1)
 contracts = st.sidebar.number_input("Contracts", min_value=1, value=1, step=1)

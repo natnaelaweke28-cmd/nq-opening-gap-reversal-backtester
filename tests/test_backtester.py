@@ -6,6 +6,8 @@ import pytest
 from backtester import (
     BacktestConfig,
     _confirmed_pivots,
+    _session_days,
+    _session_minute_index,
     load_bars,
     run_backtest,
     summarize_trades,
@@ -47,6 +49,33 @@ def _strategy_fixture():
     for index in range(63, 390):
         rows.append(_bar(today_start + pd.Timedelta(minutes=index), 111.5))
     return pd.DataFrame(rows)
+
+
+def test_default_session_is_overnight_and_groups_across_calendar_dates():
+    config = BacktestConfig()
+    assert config.session_open == time(18, 0)
+    assert config.session_close == time(17, 0)
+
+    timestamps = pd.DatetimeIndex(
+        [
+            pd.Timestamp("2024-01-02 18:00", tz="America/New_York"),
+            pd.Timestamp("2024-01-03 00:00", tz="America/New_York"),
+            pd.Timestamp("2024-01-03 16:59", tz="America/New_York"),
+            pd.Timestamp("2024-01-03 17:00", tz="America/New_York"),
+            pd.Timestamp("2024-01-03 18:00", tz="America/New_York"),
+        ]
+    )
+    frame = pd.DataFrame([_bar(timestamp, 100) for timestamp in timestamps])
+    days = _session_days(frame, config)
+    assert date(2024, 1, 2) in days
+    assert date(2024, 1, 3) in days
+    assert len(days[date(2024, 1, 2)]) == 3
+    assert len(days[date(2024, 1, 3)]) == 1
+
+    session_minutes = _session_minute_index(date(2024, 1, 2), config)
+    assert len(session_minutes) == 1380
+    assert session_minutes[0].time() == time(18, 0)
+    assert session_minutes[-1].time() == time(16, 59)
 
 
 def test_load_bars_localizes_naive_timestamps_and_checks_ohlc():
@@ -108,7 +137,13 @@ def test_neutral_or_mismatched_setups_do_not_trade():
     frame = _strategy_fixture()
     # Remove the opening gap while preserving all other bars.
     frame.loc[frame["timestamp"].dt.date == date(2024, 1, 3), ["open", "close", "high", "low"]] -= 2
-    config = BacktestConfig(swing_left=1, swing_right=1, slippage_ticks=0)
+    config = BacktestConfig(
+        session_open=time(9, 30),
+        session_close=time(16, 0),
+        swing_left=1,
+        swing_right=1,
+        slippage_ticks=0,
+    )
     trades, diagnostics = run_backtest(frame, config)
     assert trades.empty
     assert diagnostics.iloc[-1]["status"] == "gap does not match trend"
@@ -119,7 +154,13 @@ def test_target_fill_is_not_worsened_by_market_slippage():
     timestamp = pd.Timestamp("2024-01-03 10:32", tz="America/New_York")
     row_index = frame.index[frame["timestamp"] == timestamp][0]
     frame.loc[row_index] = _bar(timestamp, 99.5)
-    config = BacktestConfig(swing_left=1, swing_right=1, slippage_ticks=2)
+    config = BacktestConfig(
+        session_open=time(9, 30),
+        session_close=time(16, 0),
+        swing_left=1,
+        swing_right=1,
+        slippage_ticks=2,
+    )
     trades, _ = run_backtest(frame, config)
     assert trades.iloc[0]["exit_reason"] == "target"
     assert trades.iloc[0]["exit_price"] == 99.5
@@ -128,7 +169,12 @@ def test_target_fill_is_not_worsened_by_market_slippage():
 def test_incomplete_current_session_is_skipped():
     frame = _strategy_fixture()
     frame = frame.drop(frame.index[-1])
-    config = BacktestConfig(swing_left=1, swing_right=1)
+    config = BacktestConfig(
+        session_open=time(9, 30),
+        session_close=time(16, 0),
+        swing_left=1,
+        swing_right=1,
+    )
     trades, diagnostics = run_backtest(frame, config)
     assert trades.empty
     assert diagnostics.iloc[-1]["status"] == "incomplete current session"

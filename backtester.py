@@ -20,8 +20,8 @@ POINT_VALUES = {"NQ": 20.0, "MNQ": 2.0}
 @dataclass(frozen=True)
 class BacktestConfig:
     instrument: str = "NQ"
-    session_open: time = time(9, 30)
-    session_close: time = time(16, 0)
+    session_open: time = time(18, 0)
+    session_close: time = time(17, 0)
     swing_left: int = 2
     swing_right: int = 2
     tick_size: float = 0.25
@@ -33,8 +33,8 @@ class BacktestConfig:
     def __post_init__(self) -> None:
         if self.instrument not in POINT_VALUES:
             raise ValueError("instrument must be NQ or MNQ")
-        if self.session_open >= self.session_close:
-            raise ValueError("session_open must be earlier than session_close")
+        if self.session_open == self.session_close:
+            raise ValueError("session_open and session_close must be different")
         if self.swing_left < 1 or self.swing_right < 1:
             raise ValueError("swing_left and swing_right must be at least 1")
         if self.tick_size <= 0 or self.contracts < 1:
@@ -87,9 +87,22 @@ def load_bars(source: Any) -> pd.DataFrame:
 
 def _session_days(bars: pd.DataFrame, config: BacktestConfig) -> dict[Any, pd.DataFrame]:
     local_time = bars["timestamp"].dt.time
-    in_session = (local_time >= config.session_open) & (local_time < config.session_close)
+    overnight = config.session_open > config.session_close
+    if overnight:
+        in_session = (local_time >= config.session_open) | (local_time < config.session_close)
+    else:
+        in_session = (local_time >= config.session_open) & (local_time < config.session_close)
     session_bars = bars.loc[in_session].copy()
-    session_bars["session_date"] = session_bars["timestamp"].dt.date
+    if overnight:
+        session_bars["session_date"] = session_bars["timestamp"].apply(
+            lambda timestamp: (
+                timestamp.date()
+                if timestamp.time() >= config.session_open
+                else (timestamp - pd.Timedelta(days=1)).date()
+            )
+        )
+    else:
+        session_bars["session_date"] = session_bars["timestamp"].dt.date
     return {
         day: frame.drop(columns="session_date").reset_index(drop=True)
         for day, frame in session_bars.groupby("session_date", sort=True)
@@ -98,7 +111,10 @@ def _session_days(bars: pd.DataFrame, config: BacktestConfig) -> dict[Any, pd.Da
 
 def _session_minute_index(day: Any, config: BacktestConfig) -> pd.DatetimeIndex:
     start = pd.Timestamp.combine(pd.Timestamp(day), config.session_open).tz_localize(NY)
-    end = pd.Timestamp.combine(pd.Timestamp(day), config.session_close).tz_localize(NY)
+    close_day = pd.Timestamp(day)
+    if config.session_open > config.session_close:
+        close_day += pd.Timedelta(days=1)
+    end = pd.Timestamp.combine(close_day, config.session_close).tz_localize(NY)
     return pd.date_range(start, end - pd.Timedelta(minutes=1), freq="min")
 
 
@@ -266,10 +282,12 @@ def run_backtest(
             )
             continue
 
-        entry_start = pd.Timestamp.combine(pd.Timestamp(day), config.session_open).tz_localize(NY) + pd.Timedelta(
-            minutes=60
-        )
-        session_end = pd.Timestamp.combine(pd.Timestamp(day), config.session_close).tz_localize(NY)
+        session_start = pd.Timestamp.combine(pd.Timestamp(day), config.session_open).tz_localize(NY)
+        entry_start = session_start + pd.Timedelta(minutes=60)
+        close_day = pd.Timestamp(day)
+        if config.session_open > config.session_close:
+            close_day += pd.Timedelta(days=1)
+        session_end = pd.Timestamp.combine(close_day, config.session_close).tz_localize(NY)
         highs, lows = _confirmed_pivots(current, config.swing_left, config.swing_right)
         high_by_confirmation: dict[int, list[float]] = {}
         low_by_confirmation: dict[int, list[float]] = {}
